@@ -9,11 +9,13 @@ dependencies = [
     "asyncpg>=0.30.0",
     "sqlalchemy[asyncio]>=2.0.35",
     "pydantic-settings>=2.6.0",
-    "loguru>=0.7.2",
     "mlflow==2.22.0",
     "scikit-learn==1.6.1",
     "pandas==2.2.3",
-    "faststream[rabbit,cli]==0.7.7",
+    "faststream[rabbit,cli,otel]==0.7.7",
+    "opentelemetry-sdk==1.45.1",
+    "opentelemetry-exporter-otlp==1.45.1",
+    "opentelemetry-instrumentation-fastapi==0.66b1",
     "seaborn>=0.13.2",
 ]
 
