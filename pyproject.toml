@@ -74,6 +74,10 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [dependency-groups]
+agent = [
+    "httpx>=0.28.1",
+    "openai>=3.60.0",
+]
 dev = [
     "testcontainers[rabbitmq,postgres]>=4.10",
     "psycopg2-binary>=2.9.10",

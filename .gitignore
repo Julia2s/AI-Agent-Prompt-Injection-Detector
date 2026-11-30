@@ -14,3 +14,4 @@ outputs/
 mlruns/
 mlflow.db
 .venv-ml/
+reports/security/
