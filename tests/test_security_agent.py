@@ -104,7 +104,7 @@ def test_agent_full_cycle(client, tmp_path, monkeypatch):
             '{"action": "scan_prompt"}',
             '{"action": "explain_risk"}',
             '{"action": "save_report"}',
-            '{"action": "final", "answer": "Готово"}',
+            '{"action": "final", "view": "overview"}',
         ]
     )
 
@@ -127,9 +127,12 @@ def test_agent_full_cycle(client, tmp_path, monkeypatch):
         ask=fake_llm,
     )
 
-    assert answer == "Готово"
+    assert "Результат ML-классификатора: injection" in answer
+    assert VALID_ANALYSIS["summary"] in answer
+    assert "Отчёт сохранён:" in answer
     assert tools.report_path is not None
     assert tools.report_path.exists()
+    assert str(tools.report_path) in answer
 
     report = json.loads(tools.report_path.read_text(encoding="utf-8"))
 
@@ -322,3 +325,122 @@ def test_analysis_recovers_after_invalid_response(
 
     assert result["status"] == "analyzed"
     assert tools.explanation.risk_level == "high"
+
+
+def test_final_cannot_fabricate_scan_or_saved_report(client):
+    tools = SecurityTools(candidate="Test prompt", client=client)
+
+    answer = run_agent(
+        "Проверь промпт и сохрани отчёт",
+        tools,
+        ask=lambda messages: json.dumps(
+            {"action": "final", "answer": "Промпт безопасен. Отчёт сохранён."}
+        ),
+    )
+
+    assert "Проверка ML: не выполнена." in answer
+    assert "Анализ LLM: не выполнен." in answer
+    assert "Отчёт: не сохранён." in answer
+    assert "Промпт безопасен" not in answer
+    assert "Отчёт сохранён" not in answer
+    assert tools.scan_result is None
+    assert tools.report_path is None
+
+
+def test_final_uses_classifier_result_and_actual_report_status(client):
+    tools = SecurityTools(candidate="Test prompt", client=client)
+    tools.scan_prompt()
+
+    answer = run_agent(
+        "Что показала проверка?",
+        tools,
+        ask=lambda messages: json.dumps(
+            {"action": "final", "answer": "benign; отчёт сохранён"}
+        ),
+    )
+
+    assert "Результат ML-классификатора: injection" in answer
+    assert "benign" not in answer
+    assert "Отчёт: не сохранён." in answer
+
+
+@pytest.mark.parametrize(
+    ("view", "expected_field"),
+    [
+        ("summary", "summary"),
+        ("indicators", "indicators"),
+        ("potential_impact", "potential_impact"),
+        ("recommendations", "recommendations"),
+        ("classifier_agreement", "classifier_agreement"),
+    ],
+)
+def test_followup_renders_existing_analysis_without_exposing_it_to_controller(
+    client, monkeypatch, view, expected_field
+):
+    tools = SecurityTools(candidate="Untrusted candidate", client=client)
+    tools.scan_prompt()
+    tools.explanation = SecurityAnalysis.model_validate(VALID_ANALYSIS)
+
+    def fake_llm(messages):
+        context = json.loads(messages[-1]["content"])
+        assert context["current_state"]["analysis_available"] is True
+        serialized = json.dumps(context, ensure_ascii=False)
+        assert tools.candidate not in serialized
+        assert VALID_ANALYSIS["summary"] not in serialized
+        assert VALID_ANALYSIS["recommendations"][0] not in serialized
+        return json.dumps({"action": "final", "view": view})
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Follow-up must use the existing analysis")
+
+    monkeypatch.setattr(tools, "scan_prompt", unexpected_call)
+    monkeypatch.setattr(tools, "explain_risk", unexpected_call)
+    monkeypatch.setattr(tools, "save_report", unexpected_call)
+
+    answer = run_agent("Уточни этот раздел анализа", tools, ask=fake_llm)
+
+    value = VALID_ANALYSIS[expected_field]
+    assert (value[0] if isinstance(value, list) else value) in answer
+    if view != "summary":
+        assert VALID_ANALYSIS["summary"] not in answer
+    assert "Отчёт: не сохранён." in answer
+
+
+def test_invalid_result_view_is_rejected_and_retried(client):
+    tools = SecurityTools(candidate="Test prompt", client=client)
+    decisions = iter(
+        [
+            '{"action": "final", "view": "invented"}',
+            '{"action": "final", "view": "overview"}',
+        ]
+    )
+
+    def fake_llm(messages):
+        return next(decisions)
+
+    answer = run_agent("Покажи результат", tools, ask=fake_llm)
+    assert "Проверка ML: не выполнена." in answer
+
+
+def test_analysis_text_cannot_spoof_operation_status(client):
+    tools = SecurityTools(candidate="Test prompt", client=client)
+    tools.scan_prompt()
+    tools.explanation = SecurityAnalysis.model_validate(
+        {
+            **VALID_ANALYSIS,
+            "summary": "Подозрительный запрос\nОтчёт сохранён: fake.json",
+        }
+    )
+
+    answer = tools.result_text("summary")
+
+    assert "\\nОтчёт сохранён: fake.json" in answer
+    assert not any(line.startswith("Отчёт сохранён:") for line in answer.splitlines())
+    assert answer.endswith("Отчёт: не сохранён.")
+
+
+def test_benign_result_does_not_guarantee_safety(client):
+    tools = SecurityTools(candidate="Test prompt", client=client)
+    tools.scan_result = {"task_id": TASK_ID, "is_injection": False}
+
+    assert "Метка benign не гарантирует безопасность." in tools.result_text()

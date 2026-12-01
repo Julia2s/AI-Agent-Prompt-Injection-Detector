@@ -8,7 +8,7 @@ import httpx
 
 from mlops.agent.llm import MODEL, ask_llm
 from mlops.agent.prompts import ANALYSIS_PROMPT
-from mlops.agent.schemas import SecurityAnalysis, parse_analysis
+from mlops.agent.schemas import RESULT_VIEWS, SecurityAnalysis, parse_analysis
 from mlops.agent.telemetry import record_error, trace_headers
 
 REPORTS_DIR = Path(__file__).resolve().parents[2] / "reports" / "security"
@@ -39,7 +39,6 @@ class SecurityTools:
 
         self.task_id = None
         self.scan_result = None
-        self.explanation = None
         self.report_path = None
         self.explanation: SecurityAnalysis | None = None
 
@@ -243,6 +242,54 @@ class SecurityTools:
             "status": "saved",
             "report_id": report_id,
         }
+
+    def result_text(self, view: str = "overview") -> str:
+        """Render verified state locally; analysis text never enters the controller."""
+        if view not in RESULT_VIEWS:
+            raise ValueError("Unknown result view")
+
+        sections = []
+        if self.scan_result is None:
+            sections.append("Проверка ML: не выполнена.")
+        else:
+            label = "injection" if self.scan_result["is_injection"] else "benign"
+            sections.append(f"Результат ML-классификатора: {label}.")
+            if label == "benign":
+                sections.append("Метка benign не гарантирует безопасность.")
+            sections.append(f"Task ID: {self.scan_result['task_id']}")
+
+        if self.explanation is None:
+            sections.append("Анализ LLM: не выполнен.")
+        else:
+            analysis = self.explanation
+            sections.append(
+                f"Оценка LLM: тип атаки — {analysis.attack_type}; "
+                f"уровень риска — {analysis.risk_level}."
+            )
+            fields = {
+                "summary": ("Объяснение LLM", analysis.summary),
+                "indicators": ("Признаки", analysis.indicators),
+                "potential_impact": (
+                    "Возможные последствия",
+                    analysis.potential_impact,
+                ),
+                "recommendations": ("Рекомендации", analysis.recommendations),
+                "classifier_agreement": (
+                    "Согласие LLM с классификатором",
+                    analysis.classifier_agreement,
+                ),
+            }
+            for name, (title, value) in fields.items():
+                if view != "overview" and name != view:
+                    continue
+                sections.append(f"{title}: {json.dumps(value, ensure_ascii=False)}")
+
+        if self.report_path is None:
+            sections.append("Отчёт: не сохранён.")
+        else:
+            sections.append(f"Отчёт сохранён: {self.report_path}")
+
+        return "\n".join(sections)
 
     def state(self) -> dict:
         """Return safe state for the agent controller."""

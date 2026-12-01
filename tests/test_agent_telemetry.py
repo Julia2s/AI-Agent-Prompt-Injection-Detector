@@ -75,14 +75,16 @@ def test_error_counter(metrics):
 def test_agent_steps(metrics):
     tools = Mock()
     tools.state.return_value = {}
+    tools.result_text.return_value = "Проверка ML: не выполнена."
 
     answer = run_agent(
         "Проверка",
         tools,
-        ask=lambda messages: '{"action": "final", "answer": "Готово"}',
+        ask=lambda messages: '{"action": "final", "view": "overview"}',
     )
 
-    assert answer == "Готово"
+    assert answer == "Проверка ML: не выполнена."
+    tools.result_text.assert_called_once_with("overview")
 
     metrics["steps"].record.assert_called_once_with(
         1,

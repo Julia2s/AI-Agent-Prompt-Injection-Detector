@@ -3,6 +3,15 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+RESULT_VIEWS = (
+    "overview",
+    "summary",
+    "indicators",
+    "potential_impact",
+    "recommendations",
+    "classifier_agreement",
+)
+
 ShortText = Annotated[
     str,
     Field(min_length=1, max_length=500),

@@ -6,6 +6,7 @@ from opentelemetry.trace import StatusCode
 
 from mlops.agent.llm import MODEL, LLMError, ask_llm
 from mlops.agent.prompts import AGENT_PROMPT
+from mlops.agent.schemas import RESULT_VIEWS
 from mlops.agent.telemetry import (
     operation,
     record_error,
@@ -37,6 +38,12 @@ def parse_decision(response: str) -> dict:
 
     if not isinstance(decision.get("action"), str):
         raise ValueError("Expected action string")
+
+    if decision["action"] == "final":
+        view = decision.get("view", "overview")
+        if view not in RESULT_VIEWS:
+            raise ValueError("Unknown result view")
+        decision["view"] = view
 
     return decision
 
@@ -110,23 +117,7 @@ def run_agent(
                 action = decision["action"]
 
                 if action == "final":
-                    answer = decision.get("answer")
-
-                    if not isinstance(answer, str) or not answer.strip():
-                        record_error(
-                            "controller",
-                            "invalid_answer",
-                        )
-
-                        history.append(
-                            {
-                                "error": "Final answer must be a non-empty string",
-                            }
-                        )
-
-                        continue
-
-                    return answer
+                    return tools.result_text(decision["view"])
 
                 if action not in available_tools:
                     record_error(
@@ -194,33 +185,6 @@ def run_agent(
             )
 
 
-def show_results(tools: SecurityTools):
-    if tools.scan_result is not None:
-        print("\nРезультат ML-модели")
-
-        print(
-            json.dumps(
-                tools.scan_result,
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-
-    if tools.explanation is not None:
-        print("\nАнализ LLM")
-        print(
-            json.dumps(
-                tools.explanation.model_dump(mode="json"),
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-
-    if tools.report_path is not None:
-        print("\nСохранённый отчёт")
-        print(tools.report_path)
-
-
 def main():
     print("=" * 50)
     print("Security Analysis Agent")
@@ -268,8 +232,6 @@ def main():
                 answer = run_agent(question, tools)
 
                 print(f"\nАгент: {answer}")
-
-                show_results(tools)
 
             except (KeyboardInterrupt, EOFError):
                 print("\nЗавершение работы")
