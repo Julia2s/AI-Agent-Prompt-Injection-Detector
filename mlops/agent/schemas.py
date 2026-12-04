@@ -1,7 +1,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 RESULT_VIEWS = (
     "overview",
@@ -10,6 +10,7 @@ RESULT_VIEWS = (
     "potential_impact",
     "recommendations",
     "classifier_agreement",
+    "sources",
 )
 
 ShortText = Annotated[
@@ -69,8 +70,19 @@ class SecurityAnalysis(BaseModel):
         "uncertain",
     ]
 
+    source_ids: list[ShortText] = Field(max_length=5)
 
-def parse_analysis(response: str) -> SecurityAnalysis:
+    @field_validator("source_ids")
+    @classmethod
+    def unique_source_ids(cls, values):
+        if len(set(values)) != len(values):
+            raise ValueError("Duplicate source IDs")
+        return values
+
+
+def parse_analysis(
+    response: str, retrieved_ids: set[str] | None = None
+) -> SecurityAnalysis:
     response = response.strip()
 
     if response.startswith("```") and response.endswith("```"):
@@ -81,4 +93,10 @@ def parse_analysis(response: str) -> SecurityAnalysis:
 
     data = json.loads(response)
 
-    return SecurityAnalysis.model_validate(data)
+    analysis = SecurityAnalysis.model_validate(data)
+    if retrieved_ids is not None:
+        if not set(analysis.source_ids) <= retrieved_ids:
+            raise ValueError("Analysis cites sources outside the retrieved context")
+        if retrieved_ids and not analysis.source_ids:
+            raise ValueError("Analysis must cite the retrieved context")
+    return analysis

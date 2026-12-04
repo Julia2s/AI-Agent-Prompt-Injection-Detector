@@ -8,8 +8,14 @@ import httpx
 
 from mlops.agent.llm import MODEL, ask_llm
 from mlops.agent.prompts import ANALYSIS_PROMPT
+from mlops.agent.rag import (
+    KnowledgeBase,
+    KnowledgeBaseError,
+    RetrievalResult,
+    get_knowledge_base,
+)
 from mlops.agent.schemas import RESULT_VIEWS, SecurityAnalysis, parse_analysis
-from mlops.agent.telemetry import record_error, trace_headers
+from mlops.agent.telemetry import operation, record_error, trace_headers
 
 REPORTS_DIR = Path(__file__).resolve().parents[2] / "reports" / "security"
 
@@ -25,6 +31,7 @@ class SecurityTools:
         client: httpx.Client,
         reports_dir: Path = REPORTS_DIR,
         confirm=input,
+        knowledge_base: KnowledgeBase | None = None,
     ):
         if not candidate.strip():
             raise ValueError("Промпт не должен быть пустым")
@@ -36,6 +43,8 @@ class SecurityTools:
         self.client = client
         self.reports_dir = reports_dir
         self.confirm = confirm
+        self.knowledge_base = knowledge_base
+        self.retrieval: RetrievalResult | None = None
 
         self.task_id = None
         self.scan_result = None
@@ -139,9 +148,23 @@ class SecurityTools:
         if answer.strip().lower() not in ("yes", "y", "да"):
             raise ToolError("Анализ отменён пользователем")
 
+        try:
+            with operation("retrieval", "knowledge_base") as span:
+                if self.retrieval is None:
+                    knowledge_base = self.knowledge_base or get_knowledge_base()
+                    self.retrieval = knowledge_base.search(self.candidate)
+                span.set_attribute("rag.method", self.retrieval.method)
+                span.set_attribute("rag.matches", len(self.retrieval.chunks))
+        except KnowledgeBaseError as exc:
+            raise ToolError(str(exc)) from exc
+
+        retrieved_ids = {chunk.chunk_id for chunk in self.retrieval.chunks}
         payload = {
             "untrusted_prompt": self.candidate,
             "classifier_result": self.scan_result,
+            "knowledge_context": [
+                chunk.model_dump(mode="json") for chunk in self.retrieval.chunks
+            ],
         }
 
         messages = [
@@ -162,7 +185,7 @@ class SecurityTools:
             response = ask_llm(messages)
 
             try:
-                analysis = parse_analysis(response)
+                analysis = parse_analysis(response, retrieved_ids=retrieved_ids)
 
             except ValueError:
                 record_error(
@@ -176,7 +199,10 @@ class SecurityTools:
                         "content": (
                             "Предыдущий ответ не соответствует "
                             "схеме. Верни корректный JSON "
-                            "согласно системным инструкциям."
+                            "согласно системным инструкциям. "
+                            "source_ids должны ссылаться только на chunk_id "
+                            "из knowledge_context. При непустом контексте "
+                            "нужна хотя бы одна ссылка, при пустом — []."
                         ),
                     }
                 )
@@ -203,6 +229,9 @@ class SecurityTools:
         if self.explanation is None:
             raise ToolError("Отсутствует анализ угрозы")
 
+        if self.retrieval is None:
+            raise ToolError("Отсутствует результат поиска в базе знаний")
+
         if self.report_path is not None:
             return {"status": "already_saved"}
 
@@ -224,6 +253,7 @@ class SecurityTools:
             "classifier_result": self.scan_result,
             "llm_analysis": self.explanation.model_dump(mode="json"),
             "analysis_model": MODEL,
+            "retrieval": self.retrieval.model_dump(mode="json"),
         }
 
         path = self.reports_dir / f"security_{report_id}.json"
@@ -284,6 +314,39 @@ class SecurityTools:
                     continue
                 sections.append(f"{title}: {json.dumps(value, ensure_ascii=False)}")
 
+        if self.retrieval is None:
+            sections.append("RAG: поиск в базе знаний не выполнен.")
+        elif not self.retrieval.chunks:
+            sections.append(
+                "RAG: подходящих фрагментов не найдено. "
+                "Рекомендации не подкреплены базой знаний."
+            )
+        else:
+            sections.append(
+                f"RAG: найдено фрагментов — {len(self.retrieval.chunks)} (TF-IDF)."
+            )
+            if self.explanation is not None and view in (
+                "overview",
+                "recommendations",
+                "sources",
+            ):
+                sections.append("Источники анализа:")
+                cited = set(self.explanation.source_ids)
+                for chunk in self.retrieval.chunks:
+                    if chunk.chunk_id in cited:
+                        sections.append(
+                            json.dumps(
+                                {
+                                    "chunk_id": chunk.chunk_id,
+                                    "title": chunk.title,
+                                    "url": chunk.source_url,
+                                    "version": chunk.version,
+                                    "reviewed_at": chunk.reviewed_at,
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+
         if self.report_path is None:
             sections.append("Отчёт: не сохранён.")
         else:
@@ -298,4 +361,7 @@ class SecurityTools:
             "scan_result": self.scan_result,
             "analysis_available": self.explanation is not None,
             "report_saved": self.report_path is not None,
+            "retrieved_source_count": (
+                len(self.retrieval.chunks) if self.retrieval is not None else None
+            ),
         }
