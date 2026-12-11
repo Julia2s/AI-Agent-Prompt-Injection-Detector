@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "worker_failure.py"
 SPEC = importlib.util.spec_from_file_location("worker_failure_demo", SCRIPT)
 demo = importlib.util.module_from_spec(SPEC)
@@ -17,7 +16,9 @@ SPEC.loader.exec_module(demo)
 
 
 class Scenario:
-    def __init__(self, workers, capacity=50, missing=False, replacement=False, redelivery=True):
+    def __init__(
+        self, workers, capacity=50, missing=False, replacement=False, redelivery=True
+    ):
         self.workers = [f"worker-{i}" for i in range(workers)]
         self.capacity = capacity
         self.started = False
@@ -55,23 +56,33 @@ class Scenario:
         return self.killed
 
     def info(self, cid):
-        return {"State": {"Running": cid != self.killed,
-                          "ExitCode": 137 if cid == self.killed else 0,
-                          "OOMKilled": False}}
+        return {
+            "State": {
+                "Running": cid != self.killed,
+                "ExitCode": 137 if cid == self.killed else 0,
+                "OOMKilled": False,
+            }
+        }
 
     def config(self, cid):
-        return {"QUEUE_NAME": "demo", "PREFETCH_COUNT": "1",
-                "WORKER_CONCURRENCY": "1", "INFERENCE_DELAY": "5"}
+        return {
+            "QUEUE_NAME": "demo",
+            "PREFETCH_COUNT": "1",
+            "WORKER_CONCURRENCY": "1",
+            "INFERENCE_DELAY": "5",
+        }
 
     def queue(self, name):
         if name.endswith(".dlq"):
             return {"messages": 0}
         busy = bool(self.ids) and not self.killed
-        return {"arguments": {"x-max-length": self.capacity},
-                "consumers": len(self.workers) - bool(self.killed),
-                "messages_ready": 1 if busy else 0,
-                "messages_unacknowledged": len(self.workers) if busy else 0,
-                "message_stats": {"redeliver": int(bool(self.killed) and self.redelivery)}}
+        return {
+            "arguments": {"x-max-length": self.capacity},
+            "consumers": len(self.workers) - bool(self.killed),
+            "messages_ready": 1 if busy else 0,
+            "messages_unacknowledged": len(self.workers) if busy else 0,
+            "message_stats": {"redeliver": int(bool(self.killed) and self.redelivery)},
+        }
 
     def request(self, url, data=None, management=False):
         if data is not None:
@@ -80,7 +91,11 @@ class Scenario:
             return 202, {"task_id": task_id}
         task_id = url.rsplit("/", 1)[-1]
         status = "PENDING" if self.missing and task_id == self.ids[0] else "SUCCESS"
-        return 200, {"status": status, "is_injection": False, "finished_at": "2026-12-11"}
+        return 200, {
+            "status": status,
+            "is_injection": False,
+            "finished_at": "2026-12-11",
+        }
 
 
 class WorkerFailureDemoTests(unittest.TestCase):
@@ -112,7 +127,10 @@ class WorkerFailureDemoTests(unittest.TestCase):
     def test_invalid_worker_counts_fail_before_docker(self):
         for value in ("1", "0", "-1", "abc"):
             with self.subTest(value=value), patch.object(demo, "compose") as compose:
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as error,
+                ):
                     demo.main(["--workers", value])
                 self.assertEqual(error.exception.code, 2)
                 compose.assert_not_called()
@@ -120,16 +138,20 @@ class WorkerFailureDemoTests(unittest.TestCase):
 
     def test_small_queue_fails_before_recreating_workers(self):
         scenario = Scenario(8, capacity=20)
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(RuntimeError, "capacity >= 24"):
-                self.run_scenario(scenario, Path(tmp) / "run")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(RuntimeError, "capacity >= 24"),
+        ):
+            self.run_scenario(scenario, Path(tmp) / "run")
         self.assertFalse(scenario.started)
 
     def test_missing_result_or_redelivery_never_produces_pass(self):
         for options in ({"missing": True}, {"redelivery": False}):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "run"
-                with self.assertRaisesRegex(RuntimeError, "No convergence/redelivery evidence"):
+                with self.assertRaisesRegex(
+                    RuntimeError, "No convergence/redelivery evidence"
+                ):
                     self.run_scenario(Scenario(3, **options), output)
                 self.assertFalse((output / "summary.json").exists())
 

@@ -17,7 +17,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, Field, ValidationError
 
-from mlops.db import SUCCESS, ResultStore
+from mlops.db import FAILED, SUCCESS, ResultStore
 from mlops.messaging import dead_queue, declare_topology, make_broker, task_queue
 from mlops.otel_metrics import init_metrics
 from mlops.settings import PipelineSettings
@@ -171,6 +171,14 @@ class Worker:
             METRICS["tasks_total"].add(1, {"result": "dlq"})
             logger.error("Task sent to DLQ after %s attempts", attempts)
 
+    async def finish_failed(self, task, body, key, attempts, error):
+        await self.to_dlq(body, key, attempts, error)
+        with tracer.start_as_current_span("database.write_failed_result") as span:
+            span.set_attribute("db.system", "postgresql")
+            span.set_attribute("app.task_id", task.task_id)
+            await self.store.save_failed(task.task_id, task.text, error)
+        logger.error("Task marked FAILED after %s attempts", attempts)
+
     async def process(self, body: bytes):
         async with self.slots:
             try:
@@ -217,11 +225,13 @@ class Worker:
                     body, key, attempt, "task_id reused with different text"
                 )
                 return
-            if existing.status == SUCCESS:
+            if existing.status in (SUCCESS, FAILED):
                 return
 
-        if attempt > self.settings.max_attempts:
-            await self.to_dlq(
+        failures = await self.store.failures(key)
+        if failures >= self.settings.max_attempts:
+            await self.finish_failed(
+                task,
                 body,
                 key,
                 self.settings.max_attempts,
@@ -254,8 +264,9 @@ class Worker:
             process_span.record_exception(failure)
             process_span.set_status(Status(StatusCode.ERROR))
             logger.exception("Inference failed on attempt %s", attempt)
-            if attempt >= self.settings.max_attempts:
-                await self.to_dlq(body, key, self.settings.max_attempts, failure)
+            failures = await self.store.record_failure(key)
+            if failures >= self.settings.max_attempts:
+                await self.finish_failed(task, body, key, failures, failure)
                 return
             raise
 

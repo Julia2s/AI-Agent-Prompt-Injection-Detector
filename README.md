@@ -395,7 +395,7 @@ Loki выбран для структурированных логов с неб
 
 Инъекция ошибки выполнялась только во временном процессе worker для маркерной задачи; файлы приложения не менялись. После проверки обычные worker восстановлены.
 
-Текущий API имеет состояния `PENDING` и `SUCCESS`. Отдельный статус `FAILED/DLQ` не реализован; терминальная ошибка подтверждается содержимым DLQ, логами и трейсом.
+API возвращает состояния `PENDING`, `SUCCESS` и `FAILED`. После исчерпания попыток worker публикует сообщение в DLQ и сохраняет `FAILED` с `error_message`; повторная доставка завершённой задачи не запускает inference заново.
 
 В тесте отключения Collector inference составил около 508/511 мс до/во время остановки. Время двух POST составило 2057/16 мс: по двум запросам нельзя делать вывод об ускорении или стабильных перцентилях. Подтверждено продолжение обработки.
 
@@ -441,7 +441,7 @@ $env:OTEL_SDK_DISABLED = "true"
 
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest -m "not integration" tests -q --cov=src --cov-report=term-missing --cov-fail-under=80
+uv run pytest -m "not integration" tests infra/tests -q --cov=src --cov-report=term-missing --cov-fail-under=80
 uv run pytest -m integration tests/integration -q --tb=short
 ```
 
@@ -477,3 +477,9 @@ $env:OTEL_SDK_DISABLED = "false"
 - `observability/grafana/` — datasource, дашборд и алерты.
 - `scripts/experiment.sh`, `scripts/monitor.py`, `scripts/report.py` — эксперименты и отчёт HW4.
 - `runs/report/summary.md` — результаты предыдущей работы.
+
+## Обучение и выбор модели
+
+Обучение проверяет контрольные суммы и состав данных из `handoff.json`. Alias `champion` обновляется только при улучшении F1 на тех же валидационных данных; для явного переопределения есть `python -m mlops.train --force-promotion`. Версии библиотек сериализации в Docker согласованы с образом подготовки данных. Inference выполняет worker, API принимает асинхронные задачи через `/api/v1/tasks`.
+
+Результаты запусков `runs/worker-failure-*` остаются локально и игнорируются Git.

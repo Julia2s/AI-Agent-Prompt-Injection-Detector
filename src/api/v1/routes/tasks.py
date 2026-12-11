@@ -15,6 +15,7 @@ import contextlib
 import logging
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Response
 from opentelemetry import trace
@@ -41,13 +42,14 @@ class TaskRequest(BaseModel):
 
 class TaskView(BaseModel):
     task_id: str
-    status: str = Field(description="PENDING or SUCCESS")
+    status: Literal["PENDING", "SUCCESS", "FAILED"]
     is_injection: bool | None = None
     label: str | None = Field(default=None, description="injection / benign")
     created_at: datetime | None = None
     finished_at: datetime | None = None
     inference_ms: float | None = None
     latency_ms: float | None = None
+    error_message: str | None = None
     status_url: str
 
 
@@ -64,6 +66,7 @@ def to_view(row) -> TaskView:
         finished_at=row.finished_at,
         inference_ms=row.inference_ms,
         latency_ms=row.latency_ms,
+        error_message=row.error_message,
         status_url=f"/api/v1/tasks/{row.task_id}",
     )
 

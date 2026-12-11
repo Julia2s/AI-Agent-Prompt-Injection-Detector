@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import sys
@@ -105,9 +106,12 @@ async def test_poison_budget_survives_redelivery(worker):
                 {"task_id": "bad", "text": "bad"}, queue=task_queue(worker.settings)
             )
     assert worker.model.predict.call_count == 3
-    assert len(received) == 2
+    assert len(received) == 1
     assert all(m["attempts"] == 3 for m in received)
-    assert await worker.store.get("bad") is None
+    failed = await worker.store.get("bad")
+    assert failed.status == "FAILED"
+    assert failed.error_message == "bad model input"
+    assert failed.finished_at is not None
 
 
 @pytest.mark.asyncio
@@ -189,6 +193,20 @@ async def test_store_error_is_not_swallowed(worker):
     worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
     with pytest.raises(ConnectionError):
         await worker.process(json.dumps({"task_id": "x", "text": "hi"}).encode())
+
+
+@pytest.mark.asyncio
+async def test_storage_retries_do_not_exhaust_inference_budget(worker):
+    body = json.dumps({"task_id": "storage-retry", "text": "hi"}).encode()
+    original_save = worker.store.save
+    worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
+    for _ in range(worker.settings.max_attempts + 1):
+        with pytest.raises(ConnectionError, match="DB offline"):
+            await worker.process(body)
+    assert await worker.store.failures(hashlib.sha256(body).hexdigest()) == 0
+    worker.store.save = original_save
+    await worker.process(body)
+    assert (await worker.store.get("storage-retry")).status == "SUCCESS"
 
 
 @pytest.mark.asyncio

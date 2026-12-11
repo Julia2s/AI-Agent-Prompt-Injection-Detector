@@ -69,6 +69,19 @@ async def test_status_endpoint_follows_lifecycle(api):
     assert done["inference_ms"] == 12.5
 
 
+async def test_failed_result_is_exposed_by_status_endpoint(api):
+    response = await api.post("/api/v1/tasks", json={"text": "hi"})
+    task_id = response.json()["task_id"]
+    await api.store.save_failed(task_id, "hi", ValueError("inference failed"))
+    result = await api.get(f"/api/v1/tasks/{task_id}")
+    assert result.status_code == 200
+    body = result.json()
+    assert body["status"] == "FAILED"
+    assert body["error_message"] == "inference failed"
+    assert body["finished_at"] is not None
+    assert body["is_injection"] is None
+
+
 async def test_overload_is_immediate_503_with_retry_after_and_no_pending(api):
     api.publish.side_effect = TimeoutError()
     response = await api.post("/api/v1/tasks", json={"text": "hi"})
