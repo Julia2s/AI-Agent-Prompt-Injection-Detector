@@ -1,11 +1,14 @@
+include:
+- path: ./observability/compose.yaml
+
 x-logging: &id001
   driver: json-file
   options:
     max-size: 10m
     max-file: '3'
-# Pipeline environment shared by app, worker, and producer.
-# DATABASE_URL is composed from DB_* so .env stays the single source of truth.
 x-pipeline-env: &pipeline_env
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  ENV: ${ENV:-dev}
   RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
   DATABASE_URL: postgresql+asyncpg://${DB_USER:-user}:${DB_PASSWORD:-password}@db:5432/${DB_NAME:-detector_db}
   MLFLOW_TRACKING_URI: http://mlflow:5000
@@ -21,12 +24,25 @@ x-pipeline-env: &pipeline_env
   PUBLISH_TIMEOUT: ${PUBLISH_TIMEOUT:-1.0}
   SOURCE_BACKOFF_MAX: ${SOURCE_BACKOFF_MAX:-2.0}
   GRACEFUL_TIMEOUT: ${GRACEFUL_TIMEOUT:-300}
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+  OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-grpc}
+  OTEL_EXPORTER_OTLP_TIMEOUT: ${OTEL_EXPORTER_OTLP_TIMEOUT:-5}
+  OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
+  OTEL_RESOURCE_ATTRIBUTES: service.version=${OTEL_SERVICE_VERSION:-0.1.0},deployment.environment.name=${ENV:-dev}
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: ${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-http://otel-metrics-collector:4317}
+  OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+  OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-otlp}
 services:
   app:
     build: .
     ports:
     - 127.0.0.1:8000:8000
-    environment: *pipeline_env
+    environment:
+      <<: *pipeline_env
+      OTEL_SERVICE_NAME: api
+      OTEL_SERVICE_INSTANCE_ID: api
     depends_on:
       db:
         condition: service_healthy
@@ -129,13 +145,13 @@ services:
     - mlops.pipeline
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENV: ${ENV:-dev}
     depends_on:
       mlflow:
         condition: service_healthy
     volumes:
     - data_outputs:/work/outputs
-    # Named volume mounts as root:root by default; the image's USER worker
-    # cannot write to it. Same workaround as the train service below.
     user: 0:0
     restart: 'no'
     mem_limit: 1g
@@ -147,6 +163,7 @@ services:
     ports:
     - 127.0.0.1:5672:5672
     - 127.0.0.1:15672:15672
+    - 127.0.0.1:15692:15692
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
@@ -163,13 +180,17 @@ services:
     volumes:
     - rabbitmq_data:/var/lib/rabbitmq
     - ./infra/rabbitmq.conf:/etc/rabbitmq/conf.d/20-stats.conf:ro
+    - ./infra/rabbitmq-enabled-plugins:/etc/rabbitmq/enabled_plugins:ro  # ← новое
   worker:
     build: .
     command:
     - faststream
     - run
     - mlops.worker:app
-    environment: *pipeline_env
+    environment:
+      <<: *pipeline_env
+      OTEL_SERVICE_NAME: worker
+      OTEL_SERVICE_INSTANCE_ID: ${WORKER_INSTANCE_ID:-}
     networks:
     - backend
     depends_on:
@@ -179,7 +200,7 @@ services:
         condition: service_healthy
       train:
         condition: service_completed_successfully
-    stop_grace_period: 10m  # must stay above GRACEFUL_TIMEOUT (300 s)
+    stop_grace_period: 10m
     mem_limit: 2g
     healthcheck:
       test:
@@ -204,7 +225,10 @@ services:
     - demo-1
     - --repeat
     - '20'
-    environment: *pipeline_env
+    environment:
+      <<: *pipeline_env
+      OTEL_SERVICE_NAME: source
+      OTEL_SERVICE_INSTANCE_ID: ${SOURCE_INSTANCE_ID:-source}
     networks:
     - backend
     depends_on:
@@ -219,6 +243,8 @@ services:
     - mlops.train
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENV: ${ENV:-dev}
     volumes:
     - data_outputs:/app/outputs
     networks:

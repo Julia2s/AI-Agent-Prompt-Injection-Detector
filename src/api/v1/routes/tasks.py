@@ -12,62 +12,51 @@ POST /api/v1/tasks lifecycle:
 """
 
 import contextlib
+import logging
 import uuid
 from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Response
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from mlops.db import ResultStore
+from mlops.errors import TRANSIENT_ERRORS
 from mlops.messaging import new_task, publish_task
-from mlops.producer import TRANSIENT_ERRORS
 from src.core.broker import broker, pipeline_settings
+from src.core.logging import task_context
 
 router = APIRouter(prefix="/api/v1", tags=["tasks"])
 store = ResultStore(pipeline_settings.database_url)
+logger = logging.getLogger(__name__)
 
 
 class TaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(
-        min_length=1,
-        max_length=100000,
-        description="Prompt to scan",
-    )
+    text: str = Field(min_length=1, max_length=100000, description="Prompt to scan")
 
 
 class TaskView(BaseModel):
     task_id: str
-
     status: Literal["PENDING", "SUCCESS", "FAILED"]
-
     is_injection: bool | None = None
-
-    label: str | None = Field(
-        default=None,
-        description="injection / benign",
-    )
-
+    label: str | None = Field(default=None, description="injection / benign")
     created_at: datetime | None = None
     finished_at: datetime | None = None
-
     inference_ms: float | None = None
     latency_ms: float | None = None
-
     error_message: str | None = None
-
     status_url: str
 
 
 def to_view(row) -> TaskView:
     label = None
-
     if row.is_injection is not None:
         label = "injection" if row.is_injection else "benign"
-
     return TaskView(
         task_id=row.task_id,
         status=row.status,
@@ -83,8 +72,10 @@ def to_view(row) -> TaskView:
 
 
 def overloaded(task_id: str, reason: str):
+    with task_context(task_id):
+        logger.warning("Returning HTTP 503: %s", reason)
     retry_after = pipeline_settings.retry_after
-    return HTTPException(
+    exception = HTTPException(
         status_code=503,
         detail={
             "error": "service_overloaded",
@@ -94,6 +85,13 @@ def overloaded(task_id: str, reason: str):
         },
         headers={"Retry-After": str(retry_after)},
     )
+    span = trace.get_current_span()
+    if span.get_span_context().is_valid:
+        span.record_exception(exception)
+        span.set_status(Status(StatusCode.ERROR))
+        span.set_attribute("http.response.status_code", 503)
+        span.add_event("api.response.503", {"app.task_id": task_id})
+    return exception
 
 
 @router.post(
@@ -106,9 +104,17 @@ def overloaded(task_id: str, reason: str):
 )
 async def create_task(request: TaskRequest, response: Response):
     task_id = str(uuid.uuid4())
+    with task_context(task_id):
+        return await _create_task(request, response, task_id)
+
+
+async def _create_task(request: TaskRequest, response: Response, task_id: str):
     try:
         row, created = await store.create_pending(task_id, request.text)
     except (SQLAlchemyError, OSError) as error:
+        span = trace.get_current_span()
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR))
         raise overloaded(task_id, "Result storage is unavailable") from error
     try:
         await publish_task(
@@ -118,11 +124,11 @@ async def create_task(request: TaskRequest, response: Response):
         )
     except TRANSIENT_ERRORS as error:
         if created:
-            # Compensate only the row created by this request.
             with contextlib.suppress(SQLAlchemyError, OSError):
                 await store.discard_pending(task_id)
         raise overloaded(task_id, "Queue is full or unavailable") from error
     response.headers["Location"] = f"/api/v1/tasks/{task_id}"
+    logger.info("Task accepted")
     return to_view(row)
 
 
@@ -131,6 +137,9 @@ async def get_task(task_id: str = Path(min_length=1, max_length=128)):
     try:
         row = await store.get(task_id)
     except (SQLAlchemyError, OSError) as error:
+        span = trace.get_current_span()
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR))
         raise overloaded(task_id, "Result storage is unavailable") from error
     if row is None:
         raise HTTPException(status_code=404, detail="Unknown task_id")

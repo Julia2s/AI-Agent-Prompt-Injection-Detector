@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run from the repository root: python scripts/worker_failure.py.
+"""Run from the repository root: python scripts/worker_failure.py --workers 3.
 Requires an initialized, idle local Docker Compose stack. Does not purge data.
 """
 
+import argparse
 import base64
 import csv
 import json
@@ -80,7 +81,26 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def main():
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=2,
+        help="Initial worker count (at least 2; default: 2). One is killed.",
+    )
+    args = parser.parse_args(argv)
+    if args.workers < 2:
+        parser.error("--workers must be at least 2 so a survivor can finish the tasks")
+    return args
+
+
+def main(argv=None):
+    worker_count = parse_args(argv).workers
+    survivor_count = worker_count - 1
+    # Keep enough work to observe every worker busy and a nonempty ready queue.
+    before = max(BEFORE, 2 * worker_count)
+    total = before + AFTER
     app = compose("ps", "-q", "app")
     require(app and "\n" not in app, "Start one API container before this demo.")
     settings = config(app)
@@ -93,8 +113,9 @@ def main():
     )
     cap = initial.get("arguments", {}).get("x-max-length")
     require(
-        cap is not None and cap >= BEFORE + AFTER,
-        f"This scenario expects a bounded queue with capacity >= {BEFORE + AFTER}.",
+        cap is not None and cap >= total,
+        f"This scenario with {worker_count} workers expects a bounded queue "
+        f"with capacity >= {total}; found {cap}. Reduce --workers or use a larger demo queue.",
     )
     require(
         not queue(name + ".dlq").get("messages", 0),
@@ -109,9 +130,8 @@ def main():
     ids = []
     env = dict(os.environ, INFERENCE_DELAY=DELAY)
     print(
-        "Starting two workers; artificial inference delay =",
-        DELAY,
-        "seconds",
+        f"Starting {worker_count} workers; {before} tasks before failure, "
+        f"{AFTER} after; artificial inference delay = {DELAY} seconds",
         flush=True,
     )
     compose(
@@ -120,7 +140,7 @@ def main():
         "--no-deps",
         "--force-recreate",
         "--scale",
-        "worker=2",
+        f"worker={worker_count}",
         "--wait",
         "--wait-timeout",
         "180",
@@ -128,7 +148,10 @@ def main():
         env=env,
     )
     workers = compose("ps", "-q", "worker").splitlines()
-    require(len(workers) == 2, "Expected exactly two running worker containers.")
+    require(
+        len(workers) == worker_count,
+        f"Expected exactly {worker_count} running worker containers.",
+    )
     for cid in workers:
         cfg = config(cid)
         require(
@@ -166,7 +189,7 @@ def main():
                 time.sleep(0.5)
             raise RuntimeError(f"Timeout in phase {phase}")
 
-        baseline = wait_for("start", lambda v: v[:3] == (2, 0, 0), 30)[3]
+        baseline = wait_for("start", lambda v: v[:3] == (worker_count, 0, 0), 30)[3]
 
         def submit(number):
             for _ in range(number):
@@ -186,9 +209,14 @@ def main():
                 )
             print(f"Accepted {len(ids)} unique tasks so far", flush=True)
 
-        submit(BEFORE)
-        wait_for("both_busy", lambda v: v[0] == 2 and v[2] == 2 and v[1] > 0, 30)
+        submit(before)
+        wait_for(
+            "all_busy",
+            lambda v: v[0] == worker_count and v[2] == worker_count and v[1] > 0,
+            30,
+        )
         victim = workers[0]
+        survivors = workers[1:]
         print("\nINJECT FAILURE: SIGKILL", victim, flush=True)
         docker("kill", "--signal=SIGKILL", victim)
         state = info(victim)["State"]
@@ -204,12 +232,14 @@ def main():
             "Expected SIGKILL exit 137.",
         )
         sample("after_kill")
-        wait_for("one_survivor", lambda v: v[0] == 1, 30)
+        wait_for("survivors", lambda v: v[0] == survivor_count, 30)
         submit(AFTER)
-        require(len(set(ids)) == BEFORE + AFTER, "Duplicate accepted IDs.")
+        require(len(set(ids)) == total, "Duplicate accepted IDs.")
 
         pending = set(ids)
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + max(
+            240, total * float(DELAY) / survivor_count * 3 + 30
+        )
         last = None
         while time.monotonic() < deadline:
             for task_id in list(pending):
@@ -225,7 +255,11 @@ def main():
                     pending.remove(task_id)
             last = sample("drain")
             print(f"Completed {len(ids) - len(pending)}/{len(ids)}", flush=True)
-            if not pending and last[:3] == (1, 0, 0) and last[3] > baseline:
+            if (
+                not pending
+                and last[:3] == (survivor_count, 0, 0)
+                and last[3] > baseline
+            ):
                 break
             time.sleep(1)
         else:
@@ -238,6 +272,15 @@ def main():
         require(
             not info(victim)["State"]["Running"],
             "Killed worker was restarted during test.",
+        )
+        running = set(compose("ps", "-q", "worker").splitlines())
+        require(
+            running == set(survivors),
+            f"Expected only the original {survivor_count} surviving workers; found {running}.",
+        )
+        require(
+            all(info(cid)["State"]["Running"] for cid in survivors),
+            "An original surviving worker is no longer running.",
         )
 
         # SQL identifiers are server-generated UUIDs; escape quotes defensively.
@@ -263,6 +306,11 @@ def main():
             f"Database verification failed: {result!r} != {expected!r}",
         )
         report = {
+            "workers_started": worker_count,
+            "workers_survived": survivor_count,
+            "tasks_before_failure": before,
+            "tasks_after_failure": AFTER,
+            "surviving_workers": survivors,
             "accepted": len(ids),
             "success": len(ids),
             "lost": 0,

@@ -1,5 +1,7 @@
 """HTTP boundary: server-generated IDs, 202 / 422 / 503 and no PENDING ghosts."""
 
+import json
+import logging
 import uuid
 from unittest.mock import AsyncMock
 
@@ -9,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from mlops.db import ResultStore
 from src.api.v1.routes import tasks
+from src.core.logging import JsonFormatter
 
 
 @pytest.fixture
@@ -66,6 +69,19 @@ async def test_status_endpoint_follows_lifecycle(api):
     assert done["inference_ms"] == 12.5
 
 
+async def test_failed_result_is_exposed_by_status_endpoint(api):
+    response = await api.post("/api/v1/tasks", json={"text": "hi"})
+    task_id = response.json()["task_id"]
+    await api.store.save_failed(task_id, "hi", ValueError("inference failed"))
+    result = await api.get(f"/api/v1/tasks/{task_id}")
+    assert result.status_code == 200
+    body = result.json()
+    assert body["status"] == "FAILED"
+    assert body["error_message"] == "inference failed"
+    assert body["finished_at"] is not None
+    assert body["is_injection"] is None
+
+
 async def test_overload_is_immediate_503_with_retry_after_and_no_pending(api):
     api.publish.side_effect = TimeoutError()
     response = await api.post("/api/v1/tasks", json={"text": "hi"})
@@ -76,3 +92,26 @@ async def test_overload_is_immediate_503_with_retry_after_and_no_pending(api):
     assert api.publish.await_count == 1
     assert await api.store.get(task_id) is None
     assert (await api.get(f"/api/v1/tasks/{task_id}")).status_code == 404
+
+
+async def test_503_log_contains_context_without_task_content(api):
+    entries = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            entries.append(json.loads(JsonFormatter("api", "test").format(record)))
+
+    handler = Capture()
+    tasks.logger.addHandler(handler)
+    api.publish.side_effect = TimeoutError("sensitive task content")
+    try:
+        response = await api.post(
+            "/api/v1/tasks", json={"text": "sensitive task content"}
+        )
+    finally:
+        tasks.logger.removeHandler(handler)
+    assert response.status_code == 503
+    assert len(entries) == 1
+    assert entries[0]["task_id"] == response.json()["detail"]["task_id"]
+    assert entries[0]["level"] == "WARNING"
+    assert "sensitive task content" not in json.dumps(entries)

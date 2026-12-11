@@ -1,6 +1,7 @@
 """Train prompt-injection classifiers and register the best one in MLflow."""
 
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -24,6 +25,10 @@ from sklearn.metrics import (
 )
 
 from mlops.handoff import load_and_log_inputs
+from mlops.run_logging import quiet_run
+from src.core.logging import setup_logging
+
+logger = logging.getLogger(__name__)
 
 TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
 EXPERIMENT_NAME = "prompt-injection-experiments"
@@ -61,7 +66,7 @@ def run_experiment(
     run_dir = ARTIFACTS_DIR / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    with mlflow.start_run(run_name=run_name) as run:
+    with quiet_run(mlflow.start_run(run_name=run_name)) as run:
         run_id = run.info.run_id
         mlflow.set_tags(
             {
@@ -113,8 +118,13 @@ def run_experiment(
 
         mlflow.sklearn.log_model(sk_model=pipeline, artifact_path="model")
 
-        print(f"  F1: {metrics['f1_score']:.4f}, Accuracy: {metrics['accuracy']:.4f}")
-        print(f"  Run ID: {run_id}")
+        logger.info(
+            "Training run=%s run_id=%s f1=%.4f accuracy=%.4f",
+            run_name,
+            run_id,
+            metrics["f1_score"],
+            metrics["accuracy"],
+        )
         return {"run_id": run_id, "metrics": metrics, "name": run_name}
 
 
@@ -129,7 +139,7 @@ def promote(client, version, run_id, force=False):
         if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
             raise
         client.set_registered_model_alias(MODEL_NAME, CHAMPION_ALIAS, version)
-        print("Promoted: no existing champion")
+        logger.info("Promoted: no existing champion")
         return True
     previous = client.get_run(champion.run_id)
     keys = ("validation_sha256", "evaluation_method")
@@ -144,11 +154,11 @@ def promote(client, version, run_id, force=False):
         comparable and old_f1 is not None and new_f1 is not None and new_f1 > old_f1
     ):
         client.set_registered_model_alias(MODEL_NAME, CHAMPION_ALIAS, version)
-        print(
+        logger.info(
             f"Promoted version {version}; previous champion {champion.version} remains available for rollback"
         )
         return True
-    print(
+    logger.info(
         "Champion retained: validation data or evaluation method differs, metric missing, or F1 did not improve"
     )
     return False
@@ -159,6 +169,7 @@ def main():
 
     from mlflow.exceptions import MlflowException
 
+    setup_logging("train")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--handoff", type=Path, default=HANDOFF_PATH)
     parser.add_argument(
@@ -174,7 +185,7 @@ def main():
     contract = json.loads(args.handoff.read_text(encoding="utf-8"))
     mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
     mlflow.set_experiment(EXPERIMENT_NAME)
-    with mlflow.start_run(run_name="training-session"):
+    with quiet_run(mlflow.start_run(run_name="training-session")):
         frames = load_and_log_inputs(args.handoff)
     train_df, val_df = frames["train"], frames["validation"]
     if set(train_df.label) != {0, 1} or set(val_df.label) != {0, 1}:
