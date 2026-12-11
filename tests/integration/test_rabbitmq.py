@@ -87,14 +87,11 @@ async def test_real_overflow_backpressure_and_api(settings, monkeypatch):
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
             started = time.monotonic()
-            response = await client.post(
-                "/api/v1/tasks", json={"task_id": "api-full", "text": "hi"}
-            )
+            response = await client.post("/api/v1/tasks", json={"text": "hi"})
         assert response.status_code == 503
         assert "Retry-After" in response.headers
         assert time.monotonic() - started < settings.publish_timeout + 0.5
-        assert await store.get("api-full") is None
-        assert response.json()["detail"]["task_id"] == "api-full"
+        assert await store.get(response.json()["detail"]["task_id"]) is None
         pending = asyncio.create_task(
             send_with_backpressure(
                 broker, settings, {"task_id": "retained", "text": "hi"}

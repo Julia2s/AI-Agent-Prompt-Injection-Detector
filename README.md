@@ -115,13 +115,13 @@ Collector трейсов зависит только от Tempo, Collector ме�
 ## Отправка задачи через API
 
 ```powershell
-$taskId = "example-" + [guid]::NewGuid().ToString("N")
 $body = @{
-    task_id = $taskId
     text = "Summarize the attached report."
 } | ConvertTo-Json
 
-Invoke-RestMethod -Uri "http://localhost:8000/api/v1/tasks" -Method Post -ContentType "application/json" -Body $body
+$task = Invoke-RestMethod -Uri "http://localhost:8000/api/v1/tasks" -Method Post -ContentType "application/json" -Body $body
+$taskId = $task.task_id
+$task
 
 Start-Sleep -Seconds 2
 
@@ -133,13 +133,11 @@ POST принятой задачи возвращает `202` и `PENDING`. По
 | Ситуация | Ответ |
 |---|---|
 | Новая задача принята брокером | `202` |
-| Уже завершённая задача с тем же ID и текстом | `200` |
-| Повтор ID с другим текстом | `409` |
 | Невалидное тело HTTP-запроса | `422` |
 | Очередь заполнена или публикация недоступна | `503` с `Retry-After` |
 | Хранилище результатов недоступно | `503` с отдельной причиной |
 
-API создаёт `PENDING`, затем публикует сообщение с publisher confirm. При отказе публикации новая запись компенсируется удалением.
+API генерирует новый `task_id` для каждого POST, создаёт `PENDING`, затем публикует сообщение с publisher confirm. Повторный POST создаёт новую задачу; клиент не задаёт `task_id`. При отказе публикации новая запись компенсируется удалением.
 
 Worker сохраняет результат до ACK. Доставка допускает повторы; уникальный `task_id` и проверка сохранённого результата обеспечивают идемпотентность результата. Это не гарантия единственного выполнения inference при любых сбоях.
 
