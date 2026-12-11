@@ -115,13 +115,13 @@ Collector трейсов зависит только от Tempo, Collector ме�
 ## Отправка задачи через API
 
 ```powershell
-$taskId = "example-" + [guid]::NewGuid().ToString("N")
 $body = @{
-    task_id = $taskId
     text = "Summarize the attached report."
 } | ConvertTo-Json
 
-Invoke-RestMethod -Uri "http://localhost:8000/api/v1/tasks" -Method Post -ContentType "application/json" -Body $body
+$task = Invoke-RestMethod -Uri "http://localhost:8000/api/v1/tasks" -Method Post -ContentType "application/json" -Body $body
+$taskId = $task.task_id
+$task
 
 Start-Sleep -Seconds 2
 
@@ -133,13 +133,11 @@ POST принятой задачи возвращает `202` и `PENDING`. По
 | Ситуация | Ответ |
 |---|---|
 | Новая задача принята брокером | `202` |
-| Уже завершённая задача с тем же ID и текстом | `200` |
-| Повтор ID с другим текстом | `409` |
 | Невалидное тело HTTP-запроса | `422` |
 | Очередь заполнена или публикация недоступна | `503` с `Retry-After` |
 | Хранилище результатов недоступно | `503` с отдельной причиной |
 
-API создаёт `PENDING`, затем публикует сообщение с publisher confirm. При отказе публикации новая запись компенсируется удалением.
+API генерирует новый `task_id` для каждого POST, создаёт `PENDING`, затем публикует сообщение с publisher confirm. Повторный POST создаёт новую задачу; клиент не задаёт `task_id`. При отказе публикации новая запись компенсируется удалением.
 
 Worker сохраняет результат до ACK. Доставка допускает повторы; уникальный `task_id` и проверка сохранённого результата обеспечивают идемпотентность результата. Это не гарантия единственного выполнения inference при любых сбоях.
 
@@ -397,7 +395,7 @@ Loki выбран для структурированных логов с неб
 
 Инъекция ошибки выполнялась только во временном процессе worker для маркерной задачи; файлы приложения не менялись. После проверки обычные worker восстановлены.
 
-Текущий API имеет состояния `PENDING` и `SUCCESS`. Отдельный статус `FAILED/DLQ` не реализован; терминальная ошибка подтверждается содержимым DLQ, логами и трейсом.
+API возвращает состояния `PENDING`, `SUCCESS` и `FAILED`. После исчерпания попыток worker публикует сообщение в DLQ и сохраняет `FAILED` с `error_message`; повторная доставка завершённой задачи не запускает inference заново.
 
 В тесте отключения Collector inference составил около 508/511 мс до/во время остановки. Время двух POST составило 2057/16 мс: по двум запросам нельзя делать вывод об ускорении или стабильных перцентилях. Подтверждено продолжение обработки.
 
@@ -438,13 +436,13 @@ docker compose -p $originalProject --profile observability start
 ## Автоматические проверки
 
 ```powershell
-uv sync --frozen
+uv sync --frozen --group agent
 $env:OTEL_SDK_DISABLED = "true"
 
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest -m "not integration" tests -q --cov=src --cov-report=term-missing --cov-fail-under=80
-uv run pytest -m integration tests/integration -q --tb=short
+uv run --group agent ruff check .
+uv run --group agent ruff format --check .
+uv run --group agent pytest -m "not integration" tests infra/tests -q --cov=src --cov-report=term-missing --cov-fail-under=80
+uv run --group agent pytest -m integration tests/integration -q --tb=short
 ```
 
 Для следующего запуска демонстрационного стека вернуть:
@@ -479,6 +477,12 @@ $env:OTEL_SDK_DISABLED = "false"
 - `observability/grafana/` — datasource, дашборд и алерты.
 - `scripts/experiment.sh`, `scripts/monitor.py`, `scripts/report.py` — эксперименты и отчёт HW4.
 - `runs/report/summary.md` — результаты предыдущей работы.
+
+## Обучение и выбор модели
+
+Обучение проверяет контрольные суммы и состав данных из `handoff.json`. Alias `champion` обновляется только при улучшении F1 на тех же валидационных данных; для явного переопределения есть `python -m mlops.train --force-promotion`. Версии библиотек сериализации в Docker согласованы с образом подготовки данных. Inference выполняет worker, API принимает асинхронные задачи через `/api/v1/tasks`.
+
+Результаты запусков `runs/worker-failure-*` остаются локально и игнорируются Git.
 
 ## ИИ-агент анализа безопасности (Security Analysis Agent)
 

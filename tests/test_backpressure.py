@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import sys
@@ -375,3 +376,17 @@ async def test_pending_text_mismatch_goes_to_dlq(worker):
         )
     assert len(received) == 1
     worker.model.predict.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_storage_retries_do_not_exhaust_inference_budget(worker):
+    body = json.dumps({"task_id": "storage-retry", "text": "hi"}).encode()
+    original_save = worker.store.save
+    worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
+    for _ in range(worker.settings.max_attempts + 1):
+        with pytest.raises(ConnectionError, match="DB offline"):
+            await worker.process(body)
+    assert await worker.store.failures(hashlib.sha256(body).hexdigest()) == 0
+    worker.store.save = original_save
+    await worker.process(body)
+    assert (await worker.store.get("storage-retry")).status == "SUCCESS"

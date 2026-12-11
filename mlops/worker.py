@@ -173,18 +173,11 @@ class Worker:
 
     async def finish_failed(self, task, body, key, attempts, error):
         await self.to_dlq(body, key, attempts, error)
-
-        await self.store.save_failed(
-            task_id=task.task_id,
-            task_text=task.text,
-            error=error,
-        )
-
-        logger.error(
-            "Task %s FAILED after %s attempts",
-            task.task_id,
-            attempts,
-        )
+        with tracer.start_as_current_span("database.write_failed_result") as span:
+            span.set_attribute("db.system", "postgresql")
+            span.set_attribute("app.task_id", task.task_id)
+            await self.store.save_failed(task.task_id, task.text, error)
+        logger.error("Task marked FAILED after %s attempts", attempts)
 
     async def process(self, body: bytes):
         async with self.slots:
@@ -232,18 +225,16 @@ class Worker:
                     body, key, attempt, "task_id reused with different text"
                 )
                 return
-
             if existing.status in (SUCCESS, FAILED):
                 return
 
-        attempts = await self.store.failures(key)
-
-        if attempts >= self.settings.max_attempts:
+        failures = await self.store.failures(key)
+        if failures >= self.settings.max_attempts:
             await self.finish_failed(
                 task,
                 body,
                 key,
-                attempts,
+                self.settings.max_attempts,
                 "Retry budget was exhausted before redelivery",
             )
             return
@@ -253,59 +244,30 @@ class Worker:
         try:
             with tracer.start_as_current_span("inference") as inference_span:
                 inference_span.set_attribute(
-                    "app.model.alias",
-                    self.settings.model_alias,
+                    "app.model.alias", self.settings.model_alias
                 )
-                inference_span.set_attribute(
-                    "app.model.version",
-                    self.model_version,
-                )
-                inference_span.set_attribute(
-                    "app.delivery_attempt",
-                    attempt,
-                )
-
+                inference_span.set_attribute("app.model.version", self.model_version)
+                inference_span.set_attribute("app.delivery_attempt", attempt)
                 context = copy_context()
-
                 prediction = await asyncio.get_running_loop().run_in_executor(
                     self.pool,
                     context.run,
                     partial(self.predict, task.text),
                 )
-
                 inference_ms = (time.perf_counter() - started) * 1000
-
-                inference_span.set_attribute(
-                    "app.inference.duration_ms",
-                    inference_ms,
-                )
+                inference_span.set_attribute("app.inference.duration_ms", inference_ms)
 
                 METRICS["inference_duration"].record(
-                    inference_ms / 1000,
-                    {"model_alias": self.settings.model_alias},
+                    inference_ms / 1000, {"model_alias": self.settings.model_alias}
                 )
-
         except Exception as failure:
             process_span.record_exception(failure)
             process_span.set_status(Status(StatusCode.ERROR))
-
-            logger.exception(
-                "Inference failed on attempt %s",
-                attempt,
-            )
-
-            attempts = await self.store.record_failure(key)
-
-            if attempts >= self.settings.max_attempts:
-                await self.finish_failed(
-                    task,
-                    body,
-                    key,
-                    attempts,
-                    failure,
-                )
+            logger.exception("Inference failed on attempt %s", attempt)
+            failures = await self.store.record_failure(key)
+            if failures >= self.settings.max_attempts:
+                await self.finish_failed(task, body, key, failures, failure)
                 return
-
             raise
 
         latency_ms = (

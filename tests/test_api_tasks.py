@@ -271,3 +271,29 @@ async def test_failed_new_publish_keeps_older_pending_row(api):
     assert first_id != second_id
     assert (await api.store.get(first_id)).status == "PENDING"
     assert await api.store.get(second_id) is None
+
+
+async def test_client_cannot_supply_id_and_repeated_posts_create_distinct_tasks(api):
+    rejected = await api.post(
+        "/api/v1/tasks", json={"text": "hi", "task_id": "client-id"}
+    )
+    assert rejected.status_code == 422
+    assert api.publish.await_count == 0
+    first = await api.post("/api/v1/tasks", json={"text": "hi"})
+    second = await api.post("/api/v1/tasks", json={"text": "hi"})
+    assert first.status_code == second.status_code == 202
+    assert first.json()["task_id"] != second.json()["task_id"]
+    assert api.publish.await_count == 2
+
+
+async def test_failed_result_is_exposed_by_status_endpoint(api):
+    response = await api.post("/api/v1/tasks", json={"text": "hi"})
+    task_id = response.json()["task_id"]
+    await api.store.save_failed(task_id, "hi", ValueError("inference failed"))
+    result = await api.get(f"/api/v1/tasks/{task_id}")
+    assert result.status_code == 200
+    body = result.json()
+    assert body["status"] == "FAILED"
+    assert body["error_message"] == "inference failed"
+    assert body["finished_at"] is not None
+    assert body["is_injection"] is None

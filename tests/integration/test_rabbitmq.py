@@ -88,16 +88,12 @@ async def test_real_overflow_backpressure_and_api(settings, monkeypatch):
         ) as client:
             started = time.monotonic()
             response = await client.post("/api/v1/tasks", json={"text": "hi"})
-
         assert response.status_code == 503
         assert "Retry-After" in response.headers
         assert time.monotonic() - started < settings.publish_timeout + 0.5
-
         task_id = response.json()["detail"]["task_id"]
-
         assert str(uuid.UUID(task_id)) == task_id
-        assert await store.get(task_id) is None
-
+        assert await store.get(task_id) is None  # no PENDING ghost left behind
         pending = asyncio.create_task(
             send_with_backpressure(
                 broker, settings, {"task_id": "retained", "text": "hi"}
@@ -181,16 +177,14 @@ async def test_real_worker_duplicate_and_dlq(settings):
                 await message.ack()
 
             async def failed_result():
-                row = await worker.store.get(bad["task_id"])
-                if row is not None and row.status == "FAILED":
-                    return row
-                return None
+                result = await worker.store.get(bad["task_id"])
+                return (
+                    result if result is not None and result.status == "FAILED" else None
+                )
 
             failed = await wait_for(failed_result)
-
-            assert failed.status == "FAILED"
+            assert failed.error_message == private_text
             assert model.predict.call_count == 4
-
             task_records = [
                 entry for entry in records if entry.get("task_id") == bad["task_id"]
             ]

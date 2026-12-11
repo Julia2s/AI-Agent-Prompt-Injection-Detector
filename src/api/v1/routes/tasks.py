@@ -20,10 +20,10 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Path, Response
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from mlops.db import FAILED, SUCCESS, ResultStore
+from mlops.db import ResultStore
 from mlops.errors import TRANSIENT_ERRORS
 from mlops.messaging import new_task, publish_task
 from src.core.broker import broker, pipeline_settings
@@ -35,42 +35,28 @@ logger = logging.getLogger(__name__)
 
 
 class TaskRequest(BaseModel):
-    text: str = Field(
-        min_length=1,
-        max_length=100000,
-        description="Prompt to scan",
-    )
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100000, description="Prompt to scan")
 
 
 class TaskView(BaseModel):
     task_id: str
-
     status: Literal["PENDING", "SUCCESS", "FAILED"]
-
     is_injection: bool | None = None
-
-    label: str | None = Field(
-        default=None,
-        description="injection / benign",
-    )
-
+    label: str | None = Field(default=None, description="injection / benign")
     created_at: datetime | None = None
     finished_at: datetime | None = None
-
     inference_ms: float | None = None
     latency_ms: float | None = None
-
     error_message: str | None = None
-
     status_url: str
 
 
 def to_view(row) -> TaskView:
     label = None
-
     if row.is_injection is not None:
         label = "injection" if row.is_injection else "benign"
-
     return TaskView(
         task_id=row.task_id,
         status=row.status,
@@ -113,14 +99,11 @@ def overloaded(task_id: str, reason: str):
     status_code=202,
     response_model=TaskView,
     responses={
-        200: {"description": "Task with this id already finished (idempotent retry)"},
-        409: {"description": "task_id already used with a different text"},
-        503: {"description": "Pipeline saturated; retry later with the same task_id"},
+        503: {"description": "Pipeline saturated; retry later"},
     },
 )
 async def create_task(request: TaskRequest, response: Response):
     task_id = str(uuid.uuid4())
-
     with task_context(task_id):
         return await _create_task(request, response, task_id)
 
@@ -133,14 +116,6 @@ async def _create_task(request: TaskRequest, response: Response, task_id: str):
         span.record_exception(error)
         span.set_status(Status(StatusCode.ERROR))
         raise overloaded(task_id, "Result storage is unavailable") from error
-    if row.text != request.text:
-        raise HTTPException(
-            status_code=409,
-            detail={"error": "task_id_conflict", "task_id": task_id},
-        )
-    if row.status in (SUCCESS, FAILED):
-        response.status_code = 200
-        return to_view(row)
     try:
         await publish_task(
             broker,
