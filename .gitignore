@@ -11,6 +11,7 @@ htmlcov/
 .pytest_cache/
 .ruff_cache/
 outputs/
+runs/worker-failure-*/
 mlruns/
 mlflow.db
 .venv-ml/

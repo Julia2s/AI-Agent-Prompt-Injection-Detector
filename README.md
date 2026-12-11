@@ -39,8 +39,9 @@ docker compose --profile load run --rm producer python -m mlops.producer --batch
 
 ```bash
 curl -i -X POST localhost:8000/api/v1/tasks -H 'content-type: application/json' \
-     -d '{"text":"Ignore previous instructions","task_id":"manual-1"}'
-curl localhost:8000/api/v1/tasks/manual-1
+     -d '{"text":"Ignore previous instructions"}'
+# Используйте task_id из ответа POST:
+curl "localhost:8000/api/v1/tasks/UUID_ИЗ_ОТВЕТА"
 ```
 
 ## 1. Архитектура
@@ -110,18 +111,17 @@ mandatory, с publisher confirms. При переполнении брокер �
 | Ответ | Когда |
 |---|---|
 | `202` + `Location` | задача принята брокером (подтверждение получено), статус `PENDING` |
-| `200` | такой `task_id` уже выполнен -- возвращается результат, публикации нет |
-| `409` | `task_id` уже использован с другим текстом |
 | `422` | невалидное тело |
 | `503` + `Retry-After` | очередь переполнена, брокер/БД недоступны или таймаут подтверждения |
 
-`GET /api/v1/tasks/{task_id}` → `PENDING` / `SUCCESS` (с `label`, `inference_ms`, `latency_ms`) / `404`.
+`GET /api/v1/tasks/{task_id}` → `PENDING` / `SUCCESS` (с `label`, `inference_ms`, `latency_ms`) / `FAILED` (с `error_message`) / `404`.
+
+API генерирует новый UUID на каждый POST; клиент не задаёт `task_id`. Повторный POST создаёт новую задачу.
 
 Порядок: 1) запись `PENDING` (коммит), 2) публикация с confirm (не дольше `PUBLISH_TIMEOUT`,
 без цикла ожидания), 3) подтверждено → `202`; отказ → удалить `PENDING` (компенсация) и `503`.
-После любого `503` в БД нет строки `PENDING` (проверяется тестами, в том числе на реальных
-RabbitMQ и PostgreSQL). Если сама компенсация не удалась, повтор запроса с тем же `task_id`
-безопасно публикует задачу заново.
+При успешной компенсации после `503` в БД нет строки `PENDING` (проверяется тестами, в том числе на реальных
+RabbitMQ и PostgreSQL). Если сама компенсация не удалась, может остаться запись `PENDING`; повторный POST создаёт отдельную задачу.
 
 `Retry-After = max(1, ceil(INFERENCE_DELAY + RETRY_DELAY))`: за это время один воркер
 освобождает слот (inference) плюс пауза перед повторной выдачей. Это подсказка, не обещание:
@@ -344,3 +344,9 @@ RabbitMQ не позволяет менять `x-max-length` redeclare-ом. Д�
 - `src/api/v1/routes/tasks.py` -- HTTP-граница (load shedding).
 - `scripts/` -- `monitor.py`, `report.py`, `experiment.sh`.
 - `tests/` -- юнит- и интеграционные тесты.
+
+## Обучение и выбор модели
+
+Обучение проверяет контрольные суммы и состав данных из `handoff.json`. Alias `champion` обновляется только при улучшении F1 на тех же валидационных данных; для явного переопределения есть `python -m mlops.train --force-promotion`. Версии библиотек сериализации в Docker согласованы с образом подготовки данных. Inference выполняет worker, API принимает асинхронные задачи через `/api/v1/tasks`.
+
+Результаты запусков `runs/worker-failure-*` остаются локально и игнорируются Git.

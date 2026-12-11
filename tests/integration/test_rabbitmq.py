@@ -84,14 +84,13 @@ async def test_real_overflow_backpressure_and_api(settings, monkeypatch):
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
             started = time.monotonic()
-            response = await client.post(
-                "/api/v1/tasks", json={"task_id": "api-full", "text": "hi"}
-            )
+            response = await client.post("/api/v1/tasks", json={"text": "hi"})
         assert response.status_code == 503
         assert "Retry-After" in response.headers
         assert time.monotonic() - started < settings.publish_timeout + 0.5
-        assert await store.get("api-full") is None  # no PENDING ghost left behind
-        assert response.json()["detail"]["task_id"] == "api-full"
+        task_id = response.json()["detail"]["task_id"]
+        assert str(uuid.UUID(task_id)) == task_id
+        assert await store.get(task_id) is None  # no PENDING ghost left behind
         pending = asyncio.create_task(
             send_with_backpressure(
                 broker, settings, {"task_id": "retained", "text": "hi"}
@@ -152,7 +151,15 @@ async def test_real_worker_duplicate_and_dlq(settings):
                 message = await wait_for(dead)
                 assert json.loads(message.body)["attempts"] == settings.max_attempts
                 await message.ack()
-            assert await worker.store.get(bad["task_id"]) is None
+
+            async def failed_result():
+                result = await worker.store.get(bad["task_id"])
+                return (
+                    result if result is not None and result.status == "FAILED" else None
+                )
+
+            failed = await wait_for(failed_result)
+            assert failed.error_message == "poison"
             assert model.predict.call_count == 4
     finally:
         await worker.broker.stop()

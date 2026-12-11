@@ -17,10 +17,10 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from mlops.db import FAILED, SUCCESS, ResultStore
+from mlops.db import ResultStore
 from mlops.messaging import new_task, publish_task
 from mlops.producer import TRANSIENT_ERRORS
 from src.core.broker import broker, pipeline_settings
@@ -30,6 +30,8 @@ store = ResultStore(pipeline_settings.database_url)
 
 
 class TaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(
         min_length=1,
         max_length=100000,
@@ -99,9 +101,7 @@ def overloaded(task_id: str, reason: str):
     status_code=202,
     response_model=TaskView,
     responses={
-        200: {"description": "Task with this id already finished (idempotent retry)"},
-        409: {"description": "task_id already used with a different text"},
-        503: {"description": "Pipeline saturated; retry later with the same task_id"},
+        503: {"description": "Pipeline saturated; retry later"},
     },
 )
 async def create_task(request: TaskRequest, response: Response):
@@ -110,14 +110,6 @@ async def create_task(request: TaskRequest, response: Response):
         row, created = await store.create_pending(task_id, request.text)
     except (SQLAlchemyError, OSError) as error:
         raise overloaded(task_id, "Result storage is unavailable") from error
-    if row.text != request.text:
-        raise HTTPException(
-            status_code=409,
-            detail={"error": "task_id_conflict", "task_id": task_id},
-        )
-    if row.status in (SUCCESS, FAILED):
-        response.status_code = 200
-        return to_view(row)
     try:
         await publish_task(
             broker,
@@ -126,8 +118,7 @@ async def create_task(request: TaskRequest, response: Response):
         )
     except TRANSIENT_ERRORS as error:
         if created:
-            # If even the compensation fails, a stale PENDING remains; the
-            # client's retry with the same task_id re-publishes it safely.
+            # Compensate only the row created by this request.
             with contextlib.suppress(SQLAlchemyError, OSError):
                 await store.discard_pending(task_id)
         raise overloaded(task_id, "Queue is full or unavailable") from error

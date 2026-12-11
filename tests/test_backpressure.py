@@ -69,9 +69,12 @@ async def test_poison_budget_survives_redelivery(worker):
                 {"task_id": "bad", "text": "bad"}, queue=task_queue(worker.settings)
             )
     assert worker.model.predict.call_count == 3
-    assert len(received) == 2
+    assert len(received) == 1
     assert all(m["attempts"] == 3 for m in received)
-    assert await worker.store.get("bad") is None
+    failed = await worker.store.get("bad")
+    assert failed.status == "FAILED"
+    assert failed.error_message == "bad model input"
+    assert failed.finished_at is not None
 
 
 @pytest.mark.asyncio

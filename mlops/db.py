@@ -60,9 +60,7 @@ class TaskResult(Base):
     inference_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     # created_at of the message -> result written: queueing + inference.
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
-    error_message: Mapped[str | None] = mapped_column(
-        Text, nullable=True
-    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Failure(Base):
@@ -168,10 +166,7 @@ class ResultStore:
                 "finished_at": now,
                 "error_message": error_message,
             },
-            where=(
-                (TaskResult.status == PENDING)
-                & (TaskResult.text == task_text)
-            ),
+            where=((TaskResult.status == PENDING) & (TaskResult.text == task_text)),
         )
 
         async with self.sessions.begin() as session:

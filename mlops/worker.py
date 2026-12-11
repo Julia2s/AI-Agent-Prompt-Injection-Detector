@@ -131,9 +131,7 @@ class Worker:
         attempts = await self.store.failures(key)
         error = "Retry budget was exhausted before redelivery"
         if attempts >= self.settings.max_attempts:
-            await self.finish_failed(
-                task, body, key, attempts, error
-            )
+            await self.finish_failed(task, body, key, attempts, error)
             return
         started = time.perf_counter()
         try:
@@ -144,9 +142,7 @@ class Worker:
             attempts = await self.store.record_failure(key)
 
             if attempts >= self.settings.max_attempts:
-                await self.finish_failed(
-                    task, body, key, attempts, failure
-                )
+                await self.finish_failed(task, body, key, attempts, failure)
                 return
 
             raise
