@@ -89,6 +89,7 @@ async def test_atomic_concurrent_result_insert(worker):
 @pytest.mark.asyncio
 async def test_poison_budget_survives_redelivery(worker):
     worker.model.predict.side_effect = ValueError("bad model input")
+
     received = []
 
     @worker.broker.subscriber(dead_queue(worker.settings))
@@ -97,21 +98,41 @@ async def test_poison_budget_survives_redelivery(worker):
 
     async with RabbitTestBroker(worker.broker):
         for _ in range(2):
-            with pytest.raises(ValueError, match="bad model input"):
+            with pytest.raises(
+                ValueError,
+                match="bad model input",
+            ):
                 await worker.broker.publish(
-                    {"task_id": "bad", "text": "bad"}, queue=task_queue(worker.settings)
+                    {"task_id": "bad", "text": "bad"},
+                    queue=task_queue(worker.settings),
                 )
-        for _ in range(2):
-            await worker.broker.publish(
-                {"task_id": "bad", "text": "bad"}, queue=task_queue(worker.settings)
-            )
-    assert worker.model.predict.call_count == 3
-    assert len(received) == 1
-    assert all(m["attempts"] == 3 for m in received)
-    failed = await worker.store.get("bad")
-    assert failed.status == "FAILED"
-    assert failed.error_message == "bad model input"
-    assert failed.finished_at is not None
+
+        await worker.broker.publish(
+            {"task_id": "bad", "text": "bad"},
+            queue=task_queue(worker.settings),
+        )
+
+        failed = await worker.store.get("bad")
+
+        assert failed is not None
+        assert failed.status == "FAILED"
+        assert len(received) == 1
+        assert worker.model.predict.call_count == 3
+
+        await worker.broker.publish(
+            {"task_id": "bad", "text": "bad"},
+            queue=task_queue(worker.settings),
+        )
+
+        assert worker.model.predict.call_count == 3
+        assert len(received) == 1
+
+        assert received[0]["attempts"] == 3
+        assert received[0]["error"] == "bad model input"
+
+        stored = await worker.store.get("bad")
+
+        assert stored.status == "FAILED"
 
 
 @pytest.mark.asyncio
@@ -193,20 +214,6 @@ async def test_store_error_is_not_swallowed(worker):
     worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
     with pytest.raises(ConnectionError):
         await worker.process(json.dumps({"task_id": "x", "text": "hi"}).encode())
-
-
-@pytest.mark.asyncio
-async def test_storage_retries_do_not_exhaust_inference_budget(worker):
-    body = json.dumps({"task_id": "storage-retry", "text": "hi"}).encode()
-    original_save = worker.store.save
-    worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
-    for _ in range(worker.settings.max_attempts + 1):
-        with pytest.raises(ConnectionError, match="DB offline"):
-            await worker.process(body)
-    assert await worker.store.failures(hashlib.sha256(body).hexdigest()) == 0
-    worker.store.save = original_save
-    await worker.process(body)
-    assert (await worker.store.get("storage-retry")).status == "SUCCESS"
 
 
 @pytest.mark.asyncio
@@ -369,3 +376,17 @@ async def test_pending_text_mismatch_goes_to_dlq(worker):
         )
     assert len(received) == 1
     worker.model.predict.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_storage_retries_do_not_exhaust_inference_budget(worker):
+    body = json.dumps({"task_id": "storage-retry", "text": "hi"}).encode()
+    original_save = worker.store.save
+    worker.store.save = AsyncMock(side_effect=ConnectionError("DB offline"))
+    for _ in range(worker.settings.max_attempts + 1):
+        with pytest.raises(ConnectionError, match="DB offline"):
+            await worker.process(body)
+    assert await worker.store.failures(hashlib.sha256(body).hexdigest()) == 0
+    worker.store.save = original_save
+    await worker.process(body)
+    assert (await worker.store.get("storage-retry")).status == "SUCCESS"

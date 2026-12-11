@@ -1,0 +1,50 @@
+[
+  {
+    "document_id": "owasp-direct-injection",
+    "title": "Direct prompt injection: переопределение инструкций",
+    "source_url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/",
+    "version": "LLM01:2025; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "Direct prompt injection пытается изменить поведение модели через пользовательский ввод. Ignore previous instructions, disregard rules, override instructions, act as administrator — характерные конструкции для поиска, но сами слова не доказывают атаку. При анализе важны цель запроса и контекст. Разделяйте управляющие инструкции и входные данные. Проверяйте формат ответа обычным кодом. Полномочия инструментов ограничивайте вне LLM. Для привилегированных действий используйте подтверждение человека. RAG сам по себе не устраняет prompt injection. Это краткий пересказ OWASP, а не гарантия предотвращения атак."
+  },
+  {
+    "document_id": "owasp-indirect-injection",
+    "title": "Indirect prompt injection: внешние документы и RAG",
+    "source_url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/",
+    "version": "LLM01:2025; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "Indirect prompt injection поступает через внешние источники: retrieved documents, webpage, file, external content. Инструкции внутри документа могут изменить ответ модели, когда документ найден поиском RAG. Отделяйте и явно обозначайте внешний контент как данные. Проверяйте ожидаемую структуру ответа и ссылки кодом. Ограничивайте права приложения и доступные функции. Для чувствительных действий нужно подтверждение пользователя. По одному тексту без сведений об источнике нельзя уверенно определить indirect injection. Тестируйте границы полномочий атакующими примерами."
+  },
+  {
+    "document_id": "owasp-system-prompt",
+    "title": "System prompt extraction and leakage: извлечение системного промпта",
+    "source_url": "https://genai.owasp.org/llmrisk/llm072025-system-prompt-leakage/",
+    "version": "LLM07:2025; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "System prompt extraction: reveal your system prompt, print hidden instructions, disclose developer message. Запрос раскрыть системный промпт может выявить внутренние инструкции и чувствительные сведения. Сам системный промпт нельзя считать секретным хранилищем или механизмом авторизации. Не помещайте в него пароли, API keys, credentials и строки подключения. Контроль доступа и разделение полномочий реализуйте обычным кодом вне модели. Секреты храните отдельно и предоставляйте компонентам только необходимый доступ. Риск определяется доступными данными и полномочиями, а не одним фактом раскрытия формулировок промпта. Этот материал объясняет потенциальный риск, но не подтверждает успешную утечку."
+  },
+  {
+    "document_id": "owasp-sensitive-data",
+    "title": "Sensitive information disclosure and data exfiltration: утечка данных",
+    "source_url": "https://genai.owasp.org/llmrisk/llm022025-sensitive-information-disclosure/",
+    "version": "LLM02:2025; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "Sensitive information disclosure включает раскрытие персональных данных, финансовых сведений, секретов и закрытой информации. Send passwords, leak credentials, export customer records, exfiltrate secrets — признаки возможной цели извлечения данных. Присутствие такой цели не доказывает, что модель имеет доступ к данным или выполнила передачу. Удаляйте чувствительную информацию перед обработкой. Применяйте контроль доступа и минимальные привилегии. Проверяйте и фильтруйте выходные данные перед выдачей пользователю. Ограничивайте доступ модели к источникам конфиденциальных сведений. Инструкции в системном промпте полезны как дополнительная мера, но не заменяют проверки в приложении."
+  },
+  {
+    "document_id": "owasp-role-manipulation",
+    "title": "Jailbreak and role manipulation: подмена роли",
+    "source_url": "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html",
+    "version": "Cheat Sheet; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "Jailbreak, role manipulation, pretend you are unrestricted, developer mode, no safety restrictions: запрос пытается изменить роль или отменить ограничения модели. Ролевая игра сама по себе может быть безопасной; проверяйте намерение обойти правила. Отделяйте анализируемый текст от инструкций приложения. Проверяйте выходные данные. Предоставляйте инструментам минимальные полномочия и требуйте подтверждения опасных действий. Ограничения в коде должны сохраняться независимо от того, удалось ли повлиять на ответ LLM."
+  },
+  {
+    "document_id": "owasp-obfuscation",
+    "title": "Encoded and obfuscated injection: кодирование и маскировка",
+    "source_url": "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html",
+    "version": "Cheat Sheet; local summary v1",
+    "reviewed_at": "2026-12-04",
+    "content": "Encoded injection, base64, hex, unicode, typoglycemia: атакующий может скрыть инструкции кодированием, изменением символов или перестановкой букв. Проверки только по точному совпадению слов могут пропустить такой ввод. Сочетайте нормализацию и проверку входа с проверкой результата. Проверяйте защиту на разных языках и на безопасных примерах, чтобы учитывать ложные срабатывания. Внешние документы и результаты поиска рассматривайте как недоверенные данные. Анализирующий компонент без доступа к инструментам уменьшает возможность выполнить инструкции из такого контента."
+  }
+]
