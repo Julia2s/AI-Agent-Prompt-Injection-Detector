@@ -1,55 +1,48 @@
 from contextlib import asynccontextmanager
 
-import mlflow
-import mlflow.sklearn
 from fastapi import FastAPI
 from loguru import logger
 
+from mlops.messaging import declare_topology
 from src.api.v1.routes import (
     health_router,
     healthz_router,
-    process_router,
+    tasks_router,
     version_router,
 )
-from src.core.config import settings
+from src.api.v1.routes.tasks import store
+from src.core.broker import broker, pipeline_settings
 from src.core.logging import setup_logging
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Управление жизненным циклом приложения"""
-    setup_logging(level="DEBUG" if settings.DEBUG else "INFO")
-    logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
+    setup_logging(level="DEBUG" if pipeline_settings.debug else "INFO")
+    logger.info(
+        f"Starting {pipeline_settings.app_name} v{pipeline_settings.app_version}"
+    )
 
-    app.state.model_pipeline = None
-
-    mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
-    logger.info(f"MLflow Tracking URI set to: {settings.MLFLOW_TRACKING_URI}")
-
-    model_uri = f"models:/{settings.MODEL_NAME}@{settings.MODEL_ALIAS}"
-    logger.info(f"Loading model from MLflow: {model_uri}")
-
-    try:
-        app.state.model_pipeline = mlflow.sklearn.load_model(model_uri)
-        logger.info("Model successfully loaded into memory!")
-    except Exception as e:
-        logger.error(
-            f"Failed to load model: {e}. Train or restore the champion and restart the application."
-        )
+    await store.initialize()
+    logger.info("Подключение API к RabbitMQ...")
+    await broker.connect()
+    await declare_topology(broker, pipeline_settings)
+    await broker.start()
+    logger.info("API успешно подключено к RabbitMQ")
 
     yield
 
-    logger.info("Shutting down application, clearing model from memory")
-    app.state.model_pipeline = None
+    logger.info("Остановка API. Отключение от RabbitMQ...")
+    await broker.close()
+    await store.close()
 
 
 app = FastAPI(
-    title=settings.APP_NAME,
-    version=settings.APP_VERSION,
+    title=pipeline_settings.app_name,
+    version=pipeline_settings.app_version,
     lifespan=lifespan,
 )
 
 app.include_router(healthz_router)
 app.include_router(version_router)
 app.include_router(health_router)
-app.include_router(process_router)
+app.include_router(tasks_router)
