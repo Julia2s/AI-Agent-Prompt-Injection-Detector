@@ -114,6 +114,47 @@ def init_metrics(service: str) -> dict:
             unit="s",
             description="Cumulative backoff wait time",
         )
+
+    elif service == "agent":
+        instruments["requests_total"] = meter.create_counter(
+            "agent_requests_total",
+            description="User requests processed by the agent",
+        )
+
+        instruments["tool_calls_total"] = meter.create_counter(
+            "agent_tool_calls_total",
+            description="Agent tool calls",
+        )
+
+        instruments["llm_duration"] = meter.create_histogram(
+            "agent_llm_duration_seconds",
+            unit="s",
+            description="LLM request latency",
+            explicit_bucket_boundaries_advisory=[
+                0.1,
+                0.5,
+                1,
+                2,
+                5,
+                10,
+                20,
+                30,
+                60,
+                120,
+            ],
+        )
+
+        instruments["errors_total"] = meter.create_counter(
+            "agent_errors_total",
+            description="Agent execution error events",
+        )
+
+        instruments["steps"] = meter.create_histogram(
+            "agent_steps",
+            description="Agent steps per user request",
+            explicit_bucket_boundaries_advisory=[0, 1, 2, 3, 4, 5, 6, 7, 8],
+        )
+
     return instruments
 
 

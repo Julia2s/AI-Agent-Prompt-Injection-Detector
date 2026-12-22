@@ -9,8 +9,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install uv==0.12.19
-      - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest -m "not integration" tests infra/tests --cov=src --cov-report=term-missing --cov-fail-under=80
-      - run: uv run pytest -m integration tests/integration -v
+      - run: uv sync --frozen --group agent
+      - run: uv run --group agent ruff check .
+      - run: uv run --group agent ruff format --check .
+      - run: uv run --group agent pytest -m "not integration" tests infra/tests --cov=src --cov-report=term-missing --cov-fail-under=80
+      - run: uv run --group agent pytest -m integration tests/integration -v
